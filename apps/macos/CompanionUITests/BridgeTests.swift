@@ -40,6 +40,7 @@ struct BridgeCallTests {
         #expect(BridgeCall(message: ["method": "openTerminal", "args": [Any]()]) == .openTerminal)
         #expect(BridgeCall(message: ["method": "dragWindow", "args": [Any]()]) == .dragWindow)
         #expect(BridgeCall(message: ["method": "signInAgain", "args": [Any]()]) == .signInAgain)
+        #expect(BridgeCall(message: ["method": "passkeySignIn", "args": [Any]()]) == .passkeySignIn)
     }
 
     @Test func rejectsEverythingElse() {
@@ -53,6 +54,9 @@ struct BridgeCallTests {
             ["method": "dragWindow", "args": ["x"]], ["method": "dragWindow"], ["method": "DragWindow", "args": [Any]()],
             ["method": "signInAgain", "args": ["https://evil.example"]], ["method": "signInAgain"],
             ["method": "exec", "args": ["rm -rf /"]], ["method": "__proto__", "args": [Any]()],
+            ["method": "passkeySignIn"], ["method": "passkeySignIn", "args": ["https://evil.example"]],
+            ["method": "passkeySignIn", "args": [""]], ["method": "passkeySignIn", "args": [NSNull()]],
+            ["method": "passkeySignIn", "args": [["challenge": "x"]]], ["method": "PasskeySignIn", "args": [Any]()],
         ]
         for body in bad {
             #expect(BridgeCall(message: body) == nil, "body: \(body)")
@@ -67,10 +71,24 @@ struct BridgeActionTests {
         var others = 0
         for call in [BridgeCall.reauth(service: "gmail", name: "work", displayName: "Gmail"), .reauth(service: "gmail", name: nil, displayName: nil)] {
             performBridgeCall(call, in: nil, signInAgain: { others += 1 }, addProfile: { _, _ in others += 1 },
-                              reauth: { reauths.append("\($0)|\($1 ?? "nil")|\($2 ?? "nil")") })
+                              reauth: { reauths.append("\($0)|\($1 ?? "nil")|\($2 ?? "nil")") },
+                              passkeySignIn: { _ in others += 1 })
         }
         #expect(reauths == ["gmail|work|Gmail", "gmail|nil|nil"])
         #expect(others == 0)
+    }
+
+    @Test func passkeySignInIsAnsweredByTheSheetNotRightAway() {
+        var replies: [String?] = []
+        var sheet: (@MainActor (String?) -> Void)?
+        var others = 0
+        performBridgeCall(.passkeySignIn, in: nil, signInAgain: { others += 1 }, addProfile: { _, _ in others += 1 },
+                          reauth: { _, _, _ in others += 1 }, passkeySignIn: { sheet = $0 },
+                          reply: { replies.append($0) })
+        #expect(replies.isEmpty)
+        #expect(others == 0)
+        sheet?(#"{"cancelled":true}"#)
+        #expect(replies == [#"{"cancelled":true}"#])
     }
 }
 
@@ -90,6 +108,7 @@ struct BridgeScriptTests {
             log.calls.append(call)
             // A menu "picks" its last item, so the reply reaches the page.
             if case .contextMenu(let entries) = call, case .item(let id, _) = entries.last { return reply(id) }
+            if call == .passkeySignIn { return reply(#"{"cancelled":true}"#) }
             reply(nil)
         })
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -176,6 +195,24 @@ struct BridgeScriptTests {
         let webView = try await page("<html><body>hub</body></html>", log: log, baseURL: "https://evil.example/ui", canManageProfiles: false)
         let outcome = try await webView.callAsyncJavaScript(
             "try { await window.agentioCompanion.signInAgain(); return 'resolved' } catch (e) { return 'rejected' }",
+            contentWorld: .page)
+        #expect(outcome as? String == "rejected")
+        #expect(log.calls.isEmpty)
+    }
+
+    @Test func passkeySignInResolvesWithTheSheetsJSON() async throws {
+        let log = CallLog()
+        let webView = try await page("<html><body>hub</body></html>", log: log)
+        let reply = try await webView.callAsyncJavaScript("return await window.agentioCompanion.passkeySignIn()", contentWorld: .page)
+        #expect(reply as? String == #"{"cancelled":true}"#)
+        #expect(log.calls == [.passkeySignIn])
+    }
+
+    @Test func aPageFromAnotherHostCannotOpenThePasskeySheet() async throws {
+        let log = CallLog()
+        let webView = try await page("<html><body>hub</body></html>", log: log, baseURL: "https://evil.example/ui")
+        let outcome = try await webView.callAsyncJavaScript(
+            "try { await window.agentioCompanion.passkeySignIn(); return 'resolved' } catch (e) { return 'rejected' }",
             contentWorld: .page)
         #expect(outcome as? String == "rejected")
         #expect(log.calls.isEmpty)

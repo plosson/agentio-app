@@ -22,10 +22,17 @@ struct VaultWebView: NSViewRepresentable {
         let signInAgain = onSignInAgain
         let addProfile = onAddProfile
         let reauth = onReauth
+        // The page is `<hub>/ui`, maybe with a fragment.
+        let hub = url.deletingLastPathComponent()
         installBridge(in: configuration.userContentController, canManageProfiles: canManageProfiles,
                       handler: BridgeHandler(hubURL: url) { [weak coordinator] call, reply in
             performBridgeCall(call, in: coordinator?.webView, signInAgain: signInAgain, addProfile: addProfile,
-                              reauth: reauth, reply: reply)
+                              reauth: reauth, passkeySignIn: { reply in
+                guard let coordinator else {
+                    return reply(handoffReply(.failed(PasskeyHandoffMessage.notStarted), verifier: ""))
+                }
+                coordinator.passkey.start(hub: hub, window: coordinator.webView?.window, reply: reply)
+            }, reply: reply)
         })
         let webView = HubWebView(frame: .zero, configuration: configuration)
         webView.uiDelegate = coordinator
@@ -55,6 +62,8 @@ struct VaultWebView: NSViewRepresentable {
         var loaded: URL?
         var lastNotice: UUID?
         weak var webView: HubWebView?
+        /// The passkey sheet: one at a time.
+        let passkey = PasskeySignIn()
 
         /// window.open and target="_blank": http(s) links open in the browser.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

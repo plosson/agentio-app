@@ -50,8 +50,11 @@ window.agentioCompanion = {
   addProfile(service: string): Promise<void>,
   reauth(service: string, name?: string): Promise<void>,
   openTerminal(): Promise<void>,
+  passkeySignIn(): Promise<string>,
 }
 ```
+
+`passkeySignIn()` opens a browser sheet on the hub, where the passkey works, and resolves with a JSON string: `{"code","verifier"}` (a one-time, 60-second code and its PKCE verifier, for the page to redeem at the hub), `{"cancelled":true}` or `{"error":"…"}`.
 
 Only the main frame gets it. It exposes no shell, tokens or passphrase APIs.
 
