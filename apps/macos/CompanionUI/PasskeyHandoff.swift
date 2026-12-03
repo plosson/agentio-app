@@ -114,50 +114,63 @@ enum WebAuthenticationOutcome: Equatable, Sendable {
 
 /// Opens a browser sheet on `url` until it reaches `callbackScheme`; tests fake it.
 @MainActor protocol WebAuthenticationSessionStarting: AnyObject {
-    /// False when no sheet opened; `completion` then never runs. Otherwise it runs once.
+    /// False when no sheet opened. `completion` should then never run, and otherwise run once;
+    /// `PasskeySignIn` answers once either way.
     func start(url: URL, callbackScheme: String, window: NSWindow?,
                completion: @escaping @MainActor (WebAuthenticationOutcome) -> Void) -> Bool
 }
 
-/// The real sheet: an ephemeral ASWebAuthenticationSession, on `window`.
-@MainActor final class SystemWebAuthenticationSessions: NSObject, WebAuthenticationSessionStarting,
-                                                        ASWebAuthenticationPresentationContextProviding {
-    /// Kept until it ends: a released session closes.
-    private var running: ASWebAuthenticationSession?
-    private weak var window: NSWindow?
+/// The real sheet: an ephemeral ASWebAuthenticationSession, on `window` or else the key window.
+/// With neither, no sheet opens.
+@MainActor final class SystemWebAuthenticationSessions: WebAuthenticationSessionStarting {
+    /// The sheet under way, kept until it ends (a released session closes; its anchor is weak).
+    private var running: (id: Int, session: ASWebAuthenticationSession, anchor: SheetAnchor)?
+    private var lastID = 0
 
     func start(url: URL, callbackScheme: String, window: NSWindow?,
                completion: @escaping @MainActor (WebAuthenticationOutcome) -> Void) -> Bool {
-        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { callback, error in
+        guard let anchor = window ?? NSApp.keyWindow else { return false }
+        lastID += 1
+        let id = lastID
+        // `callback:` would need macOS 14.4; the app targets 14.0.
+        // Nonisolated: AuthenticationServices may call it off the main thread.
+        let session = ASWebAuthenticationSession(url: url, callbackURLScheme: callbackScheme) { @Sendable callback, error in
             let outcome: WebAuthenticationOutcome =
                 if let callback { .callback(callback) }
                 else if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin { .cancelled }
                 else { .failed }
             Task { @MainActor [weak self] in
-                self?.running = nil
+                if self?.running?.id == id { self?.running = nil }
                 completion(outcome)
             }
         }
+        let provider = SheetAnchor(window: anchor)
         session.prefersEphemeralWebBrowserSession = true
-        session.presentationContextProvider = self
-        self.window = window
-        running = session
+        session.presentationContextProvider = provider
+        running = (id, session, provider)
         guard session.start() else {
-            running = nil
+            if running?.id == id { running = nil }
             return false
         }
         return true
     }
-
-    nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { window ?? NSApp.keyWindow ?? ASPresentationAnchor() }
-    }
 }
 
-/// The bridge's `passkeySignIn()`: one sheet at a time.
+/// Presents a sheet on one window.
+private final class SheetAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
+    let window: NSWindow
+
+    init(window: NSWindow) { self.window = window }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor { window }
+}
+
+/// The bridge's `passkeySignIn()`: one sheet at a time, and each call answered once.
 @MainActor final class PasskeySignIn {
     private let sessions: any WebAuthenticationSessionStarting
-    private var open = false
+    private var lastSheet = 0
+    /// The sheet that is open; only it may answer, so a late or second completion does nothing.
+    private var openSheet: Int?
 
     init(sessions: any WebAuthenticationSessionStarting = SystemWebAuthenticationSessions()) {
         self.sessions = sessions
@@ -165,23 +178,26 @@ enum WebAuthenticationOutcome: Equatable, Sendable {
 
     /// Open the sheet on `hub` over `window`; `reply` gets `handoffReply`'s JSON once it ends.
     func start(hub: URL, window: NSWindow?, reply: @escaping @MainActor (String?) -> Void) {
-        guard !open else { return reply(handoffReply(.failed(PasskeyHandoffMessage.busy), verifier: "")) }
+        guard openSheet == nil else { return reply(handoffReply(.failed(PasskeyHandoffMessage.busy), verifier: "")) }
         guard let handoff = makeHandoff(hub: hub) else {
             return reply(handoffReply(.failed(PasskeyHandoffMessage.notStarted), verifier: ""))
         }
-        open = true
-        let started = sessions.start(url: handoff.url, callbackScheme: passkeyCallbackScheme, window: window) { [weak self] outcome in
-            self?.open = false
+        lastSheet += 1
+        let sheet = lastSheet
+        openSheet = sheet
+        let answer: @MainActor (PasskeyHandoffResult) -> Void = { result in
+            guard self.openSheet == sheet else { return }
+            self.openSheet = nil
+            reply(handoffReply(result, verifier: handoff.verifier))
+        }
+        let started = sessions.start(url: handoff.url, callbackScheme: passkeyCallbackScheme, window: window) { outcome in
             let result: PasskeyHandoffResult = switch outcome {
             case .callback(let url): handoffResult(callback: url, state: handoff.state)
             case .cancelled: .cancelled
             case .failed: .failed(PasskeyHandoffMessage.failed)
             }
-            reply(handoffReply(result, verifier: handoff.verifier))
+            answer(result)
         }
-        if !started {
-            open = false
-            reply(handoffReply(.failed(PasskeyHandoffMessage.notStarted), verifier: ""))
-        }
+        if !started { answer(.failed(PasskeyHandoffMessage.notStarted)) }
     }
 }

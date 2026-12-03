@@ -142,18 +142,22 @@ struct HandoffReplyTests {
     }
 }
 
-/// A browser sheet that stays open until the test ends it.
+/// A browser sheet that stays open until the test ends it. Every start is recorded, even one
+/// that reports no sheet, so a test can still call its completion, as a misbehaving framework might.
 @MainActor final class FakeSessions: WebAuthenticationSessionStarting {
     var opened: [(url: URL, scheme: String, window: NSWindow?)] = []
     var completions: [@MainActor (WebAuthenticationOutcome) -> Void] = []
+    /// What `start` returns.
     var opens = true
+    /// An outcome to complete with inside `start`, before it returns.
+    var completesAtOnce: WebAuthenticationOutcome?
 
     func start(url: URL, callbackScheme: String, window: NSWindow?,
                completion: @escaping @MainActor (WebAuthenticationOutcome) -> Void) -> Bool {
-        guard opens else { return false }
         opened.append((url, callbackScheme, window))
         completions.append(completion)
-        return true
+        if let completesAtOnce { completion(completesAtOnce) }
+        return opens
     }
 
     /// The callback the hub's page would send for the latest sheet.
@@ -239,8 +243,71 @@ struct PasskeySignInTests {
         #expect(replies == [#"{"error":"\#(PasskeyHandoffMessage.notStarted)"}"#])
         sessions.opens = true
         signIn.start(hub: hub, window: nil) { replies.append($0) }
-        #expect(sessions.opened.count == 1)
+        #expect(sessions.opened.count == 2)
         #expect(replies.count == 1)
+    }
+
+    @Test func aSheetThatCannotOpenButCompletesAnywayAnswersOnce() {
+        let sessions = FakeSessions()
+        sessions.opens = false
+        let signIn = PasskeySignIn(sessions: sessions)
+        var replies: [String?] = []
+        signIn.start(hub: hub, window: nil) { replies.append($0) }
+        sessions.completions[0](.callback(sessions.callback(code: code)))
+        sessions.completions[0](.cancelled)
+        #expect(replies == [#"{"error":"\#(PasskeyHandoffMessage.notStarted)"}"#])
+    }
+
+    @Test func aCompletionInsideAFailedStartAnswersOnce() {
+        let sessions = FakeSessions()
+        sessions.opens = false
+        sessions.completesAtOnce = .cancelled
+        let signIn = PasskeySignIn(sessions: sessions)
+        var replies: [String?] = []
+        signIn.start(hub: hub, window: nil) { replies.append($0) }
+        #expect(replies == [#"{"cancelled":true}"#])
+        // Nothing is left open.
+        sessions.opens = true
+        sessions.completesAtOnce = nil
+        signIn.start(hub: hub, window: nil) { replies.append($0) }
+        #expect(replies.count == 1)
+        #expect(sessions.opened.count == 2)
+    }
+
+    @Test func aLateCompletionOfAnOldSheetNeitherAnswersNorClosesTheNewOne() {
+        let sessions = FakeSessions()
+        sessions.opens = false
+        let signIn = PasskeySignIn(sessions: sessions)
+        var first: [String?] = []
+        signIn.start(hub: hub, window: nil) { first.append($0) }
+        sessions.opens = true
+        var second: [String?] = []
+        signIn.start(hub: hub, window: nil) { second.append($0) }
+        // The first, failed start completes late, with the second sheet's own callback even.
+        sessions.completions[0](.callback(sessions.callback(code: code)))
+        sessions.completions[0](.cancelled)
+        #expect(first == [#"{"error":"\#(PasskeyHandoffMessage.notStarted)"}"#])
+        #expect(second.isEmpty)
+        // The second sheet is still the open one.
+        var third: [String?] = []
+        signIn.start(hub: hub, window: nil) { third.append($0) }
+        #expect(third == [#"{"error":"\#(PasskeyHandoffMessage.busy)"}"#])
+        #expect(sessions.opened.count == 2)
+        sessions.completions[1](.cancelled)
+        #expect(second == [#"{"cancelled":true}"#])
+    }
+
+    @Test func aSheetThatCompletesTwiceAnswersOnce() {
+        let sessions = FakeSessions()
+        let signIn = PasskeySignIn(sessions: sessions)
+        var replies: [String?] = []
+        signIn.start(hub: hub, window: nil) { replies.append($0) }
+        sessions.completions[0](.cancelled)
+        signIn.start(hub: hub, window: nil) { replies.append($0) }
+        sessions.completions[0](.failed)
+        #expect(replies == [#"{"cancelled":true}"#])
+        sessions.completions[1](.failed)
+        #expect(replies == [#"{"cancelled":true}"#, #"{"error":"\#(PasskeyHandoffMessage.failed)"}"#])
     }
 
     @Test func aHubThatIsNotHttpOpensNoSheet() {
