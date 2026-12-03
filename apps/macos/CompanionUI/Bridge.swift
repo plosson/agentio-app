@@ -12,6 +12,9 @@ public enum BridgeCall: Equatable, Sendable {
     case dragWindow
     /// Sign in to the hub again, for a key that may manage profiles.
     case signInAgain
+    /// Sign in with a passkey in a browser sheet; the reply is a JSON string,
+    /// `{"code","verifier"}`, `{"cancelled":true}` or `{"error"}` (PasskeyHandoff.swift).
+    case passkeySignIn
     /// The items of the menu WebKit opens for the right-click under way, in place of its own;
     /// the reply is the chosen item's id, or null. The page must not cancel the event.
     case contextMenu([MenuEntry])
@@ -42,6 +45,7 @@ public enum BridgeCall: Equatable, Sendable {
         case ("openTerminal", 0): self = .openTerminal
         case ("dragWindow", 0): self = .dragWindow
         case ("signInAgain", 0): self = .signInAgain
+        case ("passkeySignIn", 0): self = .passkeySignIn
         default: return nil
         }
     }
@@ -91,6 +95,7 @@ func bridgeScript(canManageProfiles: Bool?) -> String {
       openTerminal: () => call("openTerminal", []),
       dragWindow: () => call("dragWindow", []),
       signInAgain: () => call("signInAgain", []),
+      passkeySignIn: () => call("passkeySignIn", []),
       contextMenu: (items) => call("contextMenu", [items]),
     }),
   });
@@ -178,11 +183,15 @@ func profilesChangedScript(_ notice: PageNotice) -> String {
 /// The terminal action is a stub until the terminal (S7) exists.
 @MainActor func performBridgeCall(_ call: BridgeCall, in webView: HubWebView?, signInAgain: () -> Void,
                                   addProfile: (String, String?) -> Void, reauth: (String, String?, String?) -> Void,
+                                  passkeySignIn: (@escaping @MainActor (String?) -> Void) -> Void,
                                   reply: @escaping @MainActor (String?) -> Void = { _ in }) {
     switch call {
     case .contextMenu(let entries):
         guard let webView else { return reply(nil) }
         return webView.offerMenu(entries, reply: reply)
+    case .passkeySignIn:
+        // Answered when the sheet closes.
+        return passkeySignIn(reply)
     case .addProfile(let service, let displayName):
         addProfile(service, displayName)
     case .reauth(let service, let name, let displayName):
