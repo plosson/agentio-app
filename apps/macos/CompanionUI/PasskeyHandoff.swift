@@ -24,10 +24,10 @@ enum PasskeyHandoffResult: Equatable, Sendable {
 
 /// The fixed messages of a failed passkey sign-in.
 enum PasskeyHandoffMessage {
-    static let busy = "A passkey sign-in is already open"
-    static let notStarted = "The passkey sign-in could not open"
-    static let failed = "The passkey sign-in failed"
-    static let invalid = "The passkey sign-in came back invalid"
+    static let busy = "A passkey sign-in is already open."
+    static let notStarted = "The passkey sign-in could not open. Use the passphrase instead."
+    static let failed = "The passkey sign-in failed. Use the passphrase instead."
+    static let invalid = "The passkey sign-in came back invalid."
 }
 
 /// `count` random bytes, base64url without padding.

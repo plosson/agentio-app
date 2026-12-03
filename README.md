@@ -56,6 +56,8 @@ window.agentioCompanion = {
 
 `passkeySignIn()` opens a browser sheet on the hub, where the passkey works, and resolves with a JSON string: `{"code","verifier"}` (a one-time, 60-second code and its PKCE verifier, for the page to redeem at the hub), `{"cancelled":true}` or `{"error":"…"}`.
 
+The sheet opens in the default browser: Safari, or Chrome or Firefox if one of them is the default and supported. In an ephemeral Chrome or Firefox window, passkeys held by an extension (for example 1Password) may not be offered; iCloud Keychain, Google Password Manager and security keys work.
+
 Only the main frame gets it. It exposes no shell, tokens or passphrase APIs.
 
 ## License
